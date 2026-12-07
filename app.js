@@ -115,7 +115,7 @@
   function viewSetup() {
     if (store.mode === 'cloud') {
       if (!S.people.length) return `<div class="card"><h3>Set up the family</h3><p class="muted small">You are the first person signed in, so you become the admin. You can add the others in Settings with their email addresses.</p>
-        <label>Your name</label><input id="su-name" value="Colin"><p></p><button class="primary block" onclick="App.claimAdmin()">Start as admin</button></div>`;
+        <label>Your name</label><input id="su-name" value="Colin"><p></p><button class="primary block" onclick="App.claimAdmin()">Start as admin</button><p></p><button class="link block" onclick="App.changePassword()">Change my password</button></div>`;
       return `<div class="card"><h3>Almost there</h3><p>You are signed in as <b>${esc(S.session.user.email)}</b>, but this email is not on the family list yet.</p><p class="muted small">Ask the admin to add this email in Settings › People, then reopen the app.</p><button onclick="App.signOut()">Sign out</button></div>`;
     }
     if (!S.people.length) return `<div class="card"><h3>Welcome</h3><p class="muted small">This first version keeps everything on this phone. Family sharing turns on once the cloud is connected (Settings › Storage).</p>
@@ -589,7 +589,7 @@
       <button class="block" onclick="App.exportArchive(false)">Download full backup (everything)</button>` : ''}
 
       <h2>Storage</h2><div class="card">
-        ${cloud ? `<p>Family cloud · signed in as <b>${esc(S.session && S.session.user.email)}</b></p><button onclick="App.signOut()">Sign out</button>`
+        ${cloud ? `<p>Family cloud · signed in as <b>${esc(S.session && S.session.user.email)}</b></p><div class="row wrap"><button onclick="App.changePassword()">Change password</button><button onclick="App.signOut()">Sign out</button></div>`
           : `<p>Everything is saved <b>on this phone only</b>. To share between the 4 phones, connect the family cloud.</p>
             ${isAdmin() ? `<label>Cloud URL</label><input id="cl-url" value="${esc(cfg.url || '')}" placeholder="https://xxxx.supabase.co"><label>Publishable key</label><input id="cl-key" value="${esc(cfg.key || '')}">
             <p></p><button onclick="App.connectCloud()">Connect</button>` : ''}
@@ -688,7 +688,7 @@
     if (password.length < 8) { $('#si-msg').textContent = 'Use at least 8 characters.'; return; }
     const { error } = await store.sb.auth.updateUser({ password });
     if (error) { $('#si-msg').textContent = error.message; return; }
-    S.recovery = false; toast('Password saved'); await loadAll(); render();
+    S.recovery = false; sheet(''); toast('Password saved'); await loadAll(); render();
   }
   async function claimAdmin() {
     const { error } = await store.sb.rpc('claim_admin', { p_name: $('#su-name').value.trim() || 'Admin' });
@@ -728,7 +728,8 @@
     async rematch(id) { const n = await runMatch(id); render(); toast(n ? `${n} more matched` : 'No new matches found'); },
     setSummaryMonth(m) { S.summaryMonth = m; render(); },
     editPerson, savePerson, editCard, saveCard, deleteCard, setRetention, exportArchive, purge,
-    connectCloud, signIn: () => signIn(false), signUp: () => signIn(true), forgotPassword, setNewPassword, claimAdmin, migrateLocal,
+    connectCloud, signIn: () => signIn(false), signUp: () => signIn(true), forgotPassword, setNewPassword,
+    changePassword() { sheet(`<h3>Change password</h3><label>New password (at least 8 characters)</label><input id="np-pass" type="password" autocomplete="new-password"><p class="muted small" id="si-msg"></p><div class="row"><button class="grow" onclick="App.closeSheet()">Cancel</button><button class="primary grow" onclick="App.setNewPassword()">Save</button></div>`); }, claimAdmin, migrateLocal,
     async signOut() { if (store.mode === 'cloud') { await store.sb.auth.signOut(); S.session = null; } render(); },
     switchUser() { ls.set('me', null); S.me = null; render(); },
     pickMe(id) { ls.set('me', id); S.me = byId('people', id); S.filter.person = 'mine'; render(); },
