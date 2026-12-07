@@ -348,8 +348,18 @@
   // two-tap confirmation without browser dialogs
   const pendingConfirm = {};
   function confirmInline(key, msg) {
-    if (pendingConfirm[key] && Date.now() - pendingConfirm[key] < 6000) { delete pendingConfirm[key]; return true; }
-    pendingConfirm[key] = Date.now(); toast(msg + ' Tap again to confirm.', 5000); return false;
+    // First tap: the same button turns into the confirm button and the warning appears just above it (never covering it).
+    if (pendingConfirm[key] && Date.now() - pendingConfirm[key] < 15000) { delete pendingConfirm[key]; return true; }
+    pendingConfirm[key] = Date.now();
+    const btn = document.activeElement && document.activeElement.tagName === 'BUTTON' ? document.activeElement : null;
+    if (btn) {
+      const old = btn.innerHTML, note = document.createElement('div');
+      note.className = 'notice bad'; note.style.marginTop = '8px'; note.textContent = msg;
+      btn.parentNode.insertBefore(note, btn); note.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      btn.innerHTML = 'Yes, confirm'; btn.classList.add('primary'); btn.style.background = 'var(--bad)'; btn.style.borderColor = 'var(--bad)';
+      setTimeout(() => { if (pendingConfirm[key]) { delete pendingConfirm[key]; note.remove(); btn.innerHTML = old; btn.classList.remove('primary'); btn.style.background = ''; btn.style.borderColor = ''; } }, 15000);
+    } else toast(msg + ' Tap again to confirm.', 5000);
+    return false;
   }
 
   // ---------- statements

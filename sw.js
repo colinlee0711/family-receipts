@@ -1,5 +1,5 @@
 // Offline shell: app files cached; network first so updates arrive quickly.
-const CACHE = 'family-receipts-v5';
+const CACHE = 'family-receipts-v6';
 const SHELL = ['./', 'index.html', 'app.js', 'logic.js', 'config.js', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png',
   'vendor/pdf.min.js', 'vendor/pdf.worker.min.js', 'vendor/supabase.js', 'vendor/jszip.min.js'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())); });
