@@ -97,7 +97,7 @@
     renderTabs();
     const m = $('#main');
     try {
-      if (store.mode === 'cloud' && !S.session) { setTitle('Sign in'); m.innerHTML = viewSignIn(); return; }
+      if (store.mode === 'cloud' && (!S.session || S.recovery)) { setTitle(S.recovery ? 'New password' : 'Sign in'); m.innerHTML = viewSignIn(); return; }
       if (!S.people.length || !S.me) { setTitle('Welcome'); m.innerHTML = viewSetup(); return; }
       const v = S.view;
       if (v && v.type === 'receipt') return void (m.innerHTML = viewReceipt(v), afterReceiptView(v));
@@ -124,11 +124,15 @@
     return `<div class="card"><h3>Who is using this phone?</h3><div class="list">${S.people.map(p => `<div class="item tap" onclick="App.pickMe('${p.id}')"><div class="grow">${esc(p.name)}</div>${p.role === 'admin' ? '<span class="pill acc">admin</span>' : ''}</div>`).join('')}</div></div>`;
   }
   function viewSignIn() {
+    if (S.recovery) return `<div class="card"><h3>Set a new password</h3>
+      <label>New password (at least 8 characters)</label><input id="np-pass" type="password" autocomplete="new-password">
+      <p></p><button class="primary block" onclick="App.setNewPassword()">Save new password</button><p class="muted small" id="si-msg"></p></div>`;
     return `<div class="card"><h3>Family Receipts</h3><p class="muted small"><b>Very first person (the admin):</b> tap “First time? Create my password” and use any email you own.<br><b>Everyone else:</b> use the exact email the admin typed for you in Settings › People. First time, tap “First time? Create my password”; after that, “Sign in”.</p>
-      <label>Email</label><input id="si-email" type="email" autocomplete="username" inputmode="email">
+      <label>Email</label><input id="si-email" type="email" autocomplete="username" inputmode="email" autocapitalize="off" autocorrect="off" spellcheck="false">
       <label>Password</label><input id="si-pass" type="password" autocomplete="current-password">
       <p></p><button class="primary block" onclick="App.signIn()">Sign in</button>
       <p></p><button class="block" onclick="App.signUp()">First time? Create my password</button>
+      <p></p><button class="link block" onclick="App.forgotPassword()">Forgot password?</button>
       <p class="muted small" id="si-msg"></p></div>`;
   }
 
@@ -669,9 +673,22 @@
     if (!email || password.length < 8) { $('#si-msg').textContent = 'Enter your email and a password of at least 8 characters.'; return; }
     const fn = isUp ? store.sb.auth.signUp({ email, password }) : store.sb.auth.signInWithPassword({ email, password });
     const { data, error } = await fn;
-    if (error) { $('#si-msg').textContent = error.message; return; }
+    if (error) { $('#si-msg').textContent = /invalid login/i.test(error.message) ? 'Email or password is wrong. Check for typos, or tap “Forgot password?” below to set a new one.' : error.message; return; }
     if (isUp && !data.session) { $('#si-msg').textContent = 'Done. Open the confirmation email from Supabase and tap its link, then come back to this app and tap “Sign in” with the same email and password.'; return; }
     S.session = data.session; await loadAll(); render();
+  }
+  async function forgotPassword() {
+    const email = $('#si-email').value.trim();
+    if (!email) { $('#si-msg').textContent = 'Type your email above first, then tap “Forgot password?”.'; return; }
+    const { error } = await store.sb.auth.resetPasswordForEmail(email, { redirectTo: location.origin + location.pathname });
+    $('#si-msg').textContent = error ? error.message : 'Check your email for a reset link. It opens this app in Safari, where you set a new password. Then come back here and sign in.';
+  }
+  async function setNewPassword() {
+    const password = $('#np-pass').value;
+    if (password.length < 8) { $('#si-msg').textContent = 'Use at least 8 characters.'; return; }
+    const { error } = await store.sb.auth.updateUser({ password });
+    if (error) { $('#si-msg').textContent = error.message; return; }
+    S.recovery = false; toast('Password saved'); await loadAll(); render();
   }
   async function claimAdmin() {
     const { error } = await store.sb.rpc('claim_admin', { p_name: $('#su-name').value.trim() || 'Admin' });
@@ -711,7 +728,7 @@
     async rematch(id) { const n = await runMatch(id); render(); toast(n ? `${n} more matched` : 'No new matches found'); },
     setSummaryMonth(m) { S.summaryMonth = m; render(); },
     editPerson, savePerson, editCard, saveCard, deleteCard, setRetention, exportArchive, purge,
-    connectCloud, signIn: () => signIn(false), signUp: () => signIn(true), claimAdmin, migrateLocal,
+    connectCloud, signIn: () => signIn(false), signUp: () => signIn(true), forgotPassword, setNewPassword, claimAdmin, migrateLocal,
     async signOut() { if (store.mode === 'cloud') { await store.sb.auth.signOut(); S.session = null; } render(); },
     switchUser() { ls.set('me', null); S.me = null; render(); },
     pickMe(id) { ls.set('me', id); S.me = byId('people', id); S.filter.person = 'mine'; render(); },
@@ -732,7 +749,8 @@
       if (cfg && cfg.url && window.supabase) {
         store = new CloudStore(cfg.url, cfg.key); await store.init();
         const { data } = await store.sb.auth.getSession(); S.session = data.session;
-        store.sb.auth.onAuthStateChange((_e, session) => { S.session = session; });
+        if (/type=recovery/.test(location.hash)) S.recovery = true;
+        store.sb.auth.onAuthStateChange((e, session) => { S.session = session; if (e === 'PASSWORD_RECOVERY') { S.recovery = true; render(); } });
         if (S.session) await loadAll();
       } else { store = new LocalStore(); await store.init(); await loadAll(); }
     } catch (e) { console.error(e); $('#main').innerHTML = `<div class="notice bad">Could not start: ${esc(e.message)}</div>`; return; }
