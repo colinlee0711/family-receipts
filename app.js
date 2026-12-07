@@ -148,8 +148,8 @@
     return [...r].sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.created_at || '').localeCompare(a.created_at || ''));
   }
   function receiptStatus(r) {
-    if (r.line_id) { const l = byId('lines', r.line_id); return r.match_unsure ? '<span class="pill warn">check match</span>' : `<span class="pill ok">on statement</span>`; }
-    return '<span class="pill">waiting</span>';
+    if (r.line_id) { const l = byId('lines', r.line_id); return r.match_unsure ? '<span class="pill warn">check match</span>' : `<span class="pill ok">matched</span>`; }
+    return '<span class="pill">not on statement yet</span>';
   }
   function viewReceipts() {
     const f = S.filter;
@@ -158,9 +158,10 @@
     const total = list.reduce((a, r) => a + Number(r.amount_sgd ?? (r.currency === 'SGD' ? r.amount : 0) ?? 0), 0);
     const chip = (k, v, label) => `<button class="${f[k] === v ? 'on' : ''}" onclick="App.setFilter('${k}','${v}')">${esc(label)}</button>`;
     return `<button class="primary big-add" onclick="App.pickReceiptFile()">＋ Add receipt</button>
-      <input type="file" id="rc-file" class="hidden" accept="image/*,application/pdf" onchange="App.onReceiptFile(this)">
+      <input type="file" id="rc-file" class="hidden" accept="image/*,application/pdf" multiple onchange="App.onReceiptFile(this)">
       ${isAdmin() ? `<div class="chips">${chip('person', 'mine', 'Mine')}${chip('person', 'all', 'Everyone')}${S.people.filter(p => p.id !== S.me.id).map(p => chip('person', p.id, p.name)).join('')}</div>` : ''}
       <div class="chips">${chip('status', 'all', 'All')}${chip('status', 'unmatched', 'Not on a statement yet')}${chip('status', 'matched', 'Matched')}</div>
+      <p class="muted small" style="margin-top:-4px">“Matched” = found on an imported card statement. “Not on statement yet” = no statement line found so far (normal until that month's statement is imported).</p>
       <div class="row" style="margin-bottom:10px"><select class="grow" onchange="App.setFilter('month',this.value)"><option value="">All months</option>${months.map(m => `<option value="${m}" ${m === f.month ? 'selected' : ''}>${monthLabel(m)}</option>`).join('')}</select>
       <input class="grow" placeholder="Search" value="${esc(f.q || '')}" onchange="App.setFilter('q',this.value)"></div>
       <p class="muted small">${list.length} receipt${list.length === 1 ? '' : 's'} · ${money(total)} in SGD</p>
@@ -222,16 +223,25 @@
   }
 
   let draft = null; // receipt being added
+  let rQueue = [], rTotal = 0;
   async function onReceiptFile(input) {
-    const file = input.files && input.files[0]; input.value = '';
-    if (!file) return;
+    const files = [...(input.files || [])]; input.value = '';
+    if (!files.length) return;
+    rQueue = files.slice(1); rTotal = files.length;
+    await startDraft(files[0]);
+  }
+  function nextInQueue() {
+    if (!rQueue.length) { rTotal = 0; return false; }
+    startDraft(rQueue.shift()); window.scrollTo(0, 0); return true;
+  }
+  async function startDraft(file) {
     const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
     const buf = await file.arrayBuffer();
     const hash = await L.sha256(buf);
     const dupe = S.receipts.find(r => r.hash === hash);
     const blob = isPdf ? new Blob([buf], { type: 'application/pdf' }) : await compressImage(file);
     const myCard = S.cards.find(c => c.person_id === S.me.id && c.primary_for_person) || S.cards.find(c => c.person_id === S.me.id);
-    draft = { id: uid(), person_id: S.me.id, card_id: myCard ? myCard.id : null, date: L.localToday(), amount: null, currency: 'SGD', amount_sgd: null, merchant: '', category: '', note: '', file_name: file.name, file_type: blob.type || file.type, hash, blob, dupe: dupe ? dupe.id : null, reading: true };
+    draft = { id: uid(), person_id: S.me.id, card_id: myCard ? myCard.id : null, date: L.localToday(), amount: null, currency: 'SGD', amount_sgd: null, merchant: '', category: '', note: '', file_name: file.name, file_type: blob.type || file.type, hash, blob, dupe: dupe ? dupe.id : null, reading: true, qPos: rTotal > 1 ? rTotal - rQueue.length : 0, qTotal: rTotal };
     S.view = { type: 'receipt', id: draft.id, isNew: true };
     render();
     try {
@@ -281,6 +291,7 @@
     const line = r.line_id ? byId('lines', r.line_id) : null;
     const st = line ? byId('statements', line.statement_id) : null;
     return `<button class="link" onclick="App.back()">‹ Back</button>
+      ${v.isNew && r.qTotal > 1 ? `<div class="notice info">Receipt ${r.qPos} of ${r.qTotal}. Check it and save; the next one opens straight after. <button class="link small" onclick="App.skipReceipt()">Skip this one</button></div>` : ''}
       <div class="card viewer" id="viewer"><span class="spinner"></span></div>
       ${line ? `<div class="card"><h3>On statement</h3><div class="small">${fmtDate(line.date)} · ${esc(line.description)} · <b>${money(line.amount)}</b></div><div class="muted small">${esc(st ? st.label : '')} · card ••${esc(line.card_last4 || '?')}</div>
         ${isAdmin() ? `<p></p><button class="small" onclick="App.unmatch('${r.id}')">Unlink from this charge</button>` : ''}</div>` : ''}
@@ -322,7 +333,9 @@
       }
       await store.put('receipts', r);
       const i = S.receipts.findIndex(x => x.id === r.id); if (i >= 0) S.receipts[i] = r; else S.receipts.push(r);
-      draft = null; S.view = null; render(); toast(isNew ? 'Receipt saved' : 'Saved');
+      draft = null; S.view = null;
+      if (isNew && nextInQueue()) { toast('Saved. Next receipt…'); return; }
+      render(); toast(isNew ? 'Receipt saved' : 'Saved');
     } catch (e) { console.error(e); toast('Could not save: ' + e.message, 5000); if (btn) btn.disabled = false; }
   }
   async function deleteReceipt(id) {
@@ -358,9 +371,12 @@
     setTitle('Import statement');
     const back = `<button class="link" onclick="App.back()">‹ Back</button>`;
     if (v.step === 'pick') return `${back}<div class="card">
-      <button class="primary block" onclick="$('#st-file').click()">Choose statement file</button>
-      <input type="file" id="st-file" class="hidden" accept="application/pdf,image/*,.csv,text/csv" onchange="App.onStatementFile(this)">
-      <p class="muted small">PDF from the bank app or email, a scan/photo of a paper statement, or a CSV export.</p>
+      <button class="primary block" onclick="$('#st-cam').click()">📷 Take photos of the statement</button>
+      <input type="file" id="st-cam" class="hidden" accept="image/*" capture="environment" onchange="App.addStatementPhotos(this)">
+      <p class="muted small">One photo per page, flat and in good light, with the whole page in the frame.</p>
+      <button class="block" onclick="$('#st-file').click()">Choose a file (PDF, CSV or saved photos)</button>
+      <input type="file" id="st-file" class="hidden" accept="application/pdf,image/*,.csv,text/csv" multiple onchange="App.onStatementFile(this)">
+      <p class="muted small">PDF from the bank app or email, photos/screenshots of the pages, or a CSV export.</p>
       <label>Or paste the statement text</label><textarea id="st-paste" placeholder="Copy the transaction lines from the bank website and paste here"></textarea>
       <p></p><button class="block" onclick="App.onStatementPaste()">Use pasted text</button></div>`;
     if (v.step === 'password') return `${back}<div class="card"><h3>This PDF is password-protected</h3>
@@ -368,6 +384,13 @@
       ${v.wrong ? '<div class="notice bad">That password did not work. Try again.</div>' : ''}
       <label>PDF password</label><input id="st-pass" type="password" autocomplete="off">
       <p></p><button class="primary block" onclick="App.unlockStatement()">Open</button></div>`;
+    if (v.step === 'photos') return `${back}<div class="card"><h3>${v.pages.length} page${v.pages.length === 1 ? '' : 's'} added</h3>
+      <div class="row wrap">${v.pages.map((p, i) => `<div style="position:relative"><img src="${p.url}" style="width:72px;height:96px;object-fit:cover;border-radius:6px;border:1px solid var(--line)"><button class="small" style="position:absolute;top:-6px;right:-6px;padding:0 7px" onclick="App.removeStatementPhoto(${i})" aria-label="Remove page">×</button></div>`).join('')}</div>
+      <p></p><button class="block" onclick="$('#st-cam2').click()">📷 Add another page</button>
+      <input type="file" id="st-cam2" class="hidden" accept="image/*" capture="environment" onchange="App.addStatementPhotos(this)">
+      <p></p><button class="block" onclick="$('#st-lib2').click()">Add from photo library</button>
+      <input type="file" id="st-lib2" class="hidden" accept="image/*" multiple onchange="App.addStatementPhotos(this)">
+      <p></p><button class="primary block" onclick="App.readStatementPhotos()" ${v.pages.length ? '' : 'disabled'}>Done, read ${v.pages.length} page${v.pages.length === 1 ? '' : 's'}</button></div>`;
     if (v.step === 'reading') return `${back}<div class="card"><span class="spinner"></span> <span id="read-status">${esc(v.msg || 'Reading the statement…')}</span></div>`;
     // review step
     const last4s = [...new Set([...S.cards.map(c => c.last4).filter(Boolean), ...v.rows.map(r => r.card_last4).filter(Boolean)])];
@@ -391,10 +414,31 @@
         <button class="small" onclick="App.addRow()">＋ Add a line</button></div>
       <button class="primary block" onclick="App.saveStatement()">Save and match receipts</button>`;
   }
-  let importFile = null;
+  let importFile = null, importPages = null;
+  async function addStatementPhotos(input) {
+    const files = [...(input.files || [])].filter(f => f.type.startsWith('image') || /\.(jpe?g|png|heic|webp)$/i.test(f.name)); input.value = '';
+    if (!files.length) return;
+    const pages = S.view && S.view.step === 'photos' ? S.view.pages : [];
+    for (const f of files) { const b = await compressImage(f); pages.push({ blob: b, url: URL.createObjectURL(b) }); }
+    importFile = null; importPages = pages;
+    S.view = { type: 'import', step: 'photos', pages }; render();
+  }
+  function removeStatementPhoto(i) { S.view.pages.splice(i, 1); render(); }
+  async function readStatementPhotos() {
+    const pages = S.view.pages; importPages = pages.map(p => p.blob); importFile = null;
+    S.view = { type: 'import', step: 'reading', msg: 'Reading the pages…' }; render();
+    try {
+      let text = '';
+      for (let i = 0; i < pages.length; i++) text += (await ocr(pages[i].blob, p => setReadStatus(`Reading page ${i + 1} of ${pages.length}… ${p}%`))) + '\n';
+      const lines = text.split('\n');
+      showReview(L.parseStatementLines(lines), 'ocr', guessLabel(lines));
+    } catch (e) { S.view = { type: 'import', step: 'photos', pages }; render(); toast('Could not read the photos: ' + e.message, 5000); }
+  }
   async function onStatementFile(input) {
-    const file = input.files && input.files[0]; input.value = ''; if (!file) return;
-    importFile = file;
+    const all = [...(input.files || [])];
+    if (all.length > 1 || (all[0] && (all[0].type || '').startsWith('image'))) return addStatementPhotos(input);
+    const file = all[0]; input.value = ''; if (!file) return;
+    importFile = file; importPages = null;
     const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
     const isCsv = /csv/.test(file.type) || /\.csv$/i.test(file.name);
     const label = 'Statement ' + new Date().toLocaleDateString('en-SG', { month: 'short', year: 'numeric' });
@@ -423,7 +467,7 @@
     const bank = ['DBS', 'POSB', 'UOB', 'OCBC', 'CITIBANK', 'HSBC', 'STANDARD CHARTERED', 'MAYBANK', 'AMERICAN EXPRESS', 'CIMB', 'TRUST'].find(b => t.includes(b));
     return (bank ? bank.replace('CITIBANK', 'Citi').replace('AMERICAN EXPRESS', 'Amex') + ' ' : '') + 'statement';
   }
-  function onStatementPaste() { const t = $('#st-paste').value; if (!t.trim()) return toast('Paste the statement text first.'); importFile = null; showReview(L.parseStatementLines(t.split('\n')), 'paste', 'Statement'); }
+  function onStatementPaste() { const t = $('#st-paste').value; if (!t.trim()) return toast('Paste the statement text first.'); importFile = null; importPages = null; showReview(L.parseStatementLines(t.split('\n')), 'paste', 'Statement'); }
   function showReview(r, source, label) {
     const sd = r.statementDate;
     S.view = { type: 'import', step: 'review', rows: r.rows, statementDate: sd, source, label: `${label} ${new Date(sd + 'T00:00:00').toLocaleDateString('en-SG', { month: 'short', year: 'numeric' })}`.replace(/\s+/g, ' ').trim() };
@@ -447,6 +491,11 @@
     const lines = rows.map(r => ({ id: uid(), statement_id: s.id, card_last4: r.card_last4 || '', date: r.date, description: r.description || '', amount: Number(r.amount), fx_note: r.fx_note || '', kind: r.kind, status: 'open', note: '' }));
     try {
       if (importFile) { s.file_key = `statements/${s.id}.${/\.csv$/i.test(importFile.name) ? 'csv' : (importFile.type.split('/')[1] || 'pdf')}`; await store.putFile(s.file_key, importFile); }
+      else if (importPages && importPages.length) {
+        s.page_keys = [];
+        for (let i = 0; i < importPages.length; i++) { const k = `statements/${s.id}-p${i + 1}.jpg`; await store.putFile(k, importPages[i]); s.page_keys.push(k); }
+        s.file_key = s.page_keys[0]; s.file_name = `${importPages.length} photo${importPages.length > 1 ? 's' : ''}`;
+      }
       await store.put('statements', s); await store.putMany('lines', lines);
       S.statements.push(s); S.lines.push(...lines);
       const n = await runMatch(s.id);
@@ -539,11 +588,17 @@
     if (!confirmInline('dels-' + id, 'Delete this statement? Receipts stay, and are unlinked.')) return;
     const s = byId('statements', id); const ids = S.lines.filter(l => l.statement_id === id).map(l => l.id);
     const rs = S.receipts.filter(r => ids.includes(r.line_id)); rs.forEach(r => Object.assign(r, { line_id: null, match_type: null, match_score: null, match_unsure: false }));
-    await store.putMany('receipts', rs); await store.delMany('lines', ids); await store.del('statements', id); if (s.file_key) await store.delFile(s.file_key).catch(() => { });
+    await store.putMany('receipts', rs); await store.delMany('lines', ids); await store.del('statements', id); for (const k of stmtKeys(s)) await store.delFile(k).catch(() => { });
     S.lines = S.lines.filter(l => l.statement_id !== id); S.statements = S.statements.filter(x => x.id !== id); S.view = null; render(); toast('Statement deleted');
   }
+  const stmtKeys = s => (s.page_keys && s.page_keys.length) ? s.page_keys : (s.file_key ? [s.file_key] : []);
   async function viewStatementFile(id) {
-    const s = byId('statements', id); try { const b = await store.getFile(s.file_key); const url = URL.createObjectURL(b); sheet(`<div class="viewer">${(b.type || '').startsWith('image') ? `<img src="${url}">` : `<iframe src="${url}"></iframe>`}</div><p><a class="btn" href="${url}" target="_blank" rel="noopener">Open full screen</a> <button onclick="App.closeSheet()">Close</button></p>`); } catch (e) { toast('Could not open the file: ' + e.message); }
+    const s = byId('statements', id);
+    try {
+      let html = '';
+      for (const k of stmtKeys(s)) { const b = await store.getFile(k); const url = URL.createObjectURL(b); html += (b.type || '').startsWith('image') ? `<a href="${url}" target="_blank" rel="noopener"><img src="${url}" style="margin-bottom:8px"></a>` : `<iframe src="${url}"></iframe><p><a class="btn" href="${url}" target="_blank" rel="noopener">Open full screen</a></p>`; }
+      sheet(`<div class="viewer">${html}</div><p><button onclick="App.closeSheet()">Close</button></p>`);
+    } catch (e) { toast('Could not open the file: ' + e.message); }
   }
 
   // ---------- summary
@@ -634,7 +689,7 @@
     toast('Preparing archive…');
     const sel = onlyPurge ? L.purgeSelection(S, S.settings.retention_months || 3) : { receipts: S.receipts, lines: S.lines, statements: S.statements };
     const stIds = new Set(sel.lines.map(l => l.statement_id));
-    const zip = new JSZip();
+    const zip = new JSZip(); const zipPromises = [];
     const csv = rows => rows.map(r => r.map(v => { const s = String(v ?? ''); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; }).join(',')).join('\n');
     zip.file('statement_lines.csv', csv([['statement', 'statement_date', 'date', 'card_last4', 'person', 'description', 'amount_sgd', 'foreign', 'type', 'status', 'receipt_files'],
       ...sel.lines.map(l => { const s = byId('statements', l.statement_id) || {}; const c = S.cards.find(x => x.last4 === l.card_last4); const rs = linkedReceipts(l.id);
@@ -642,7 +697,8 @@
     zip.file('receipts.csv', csv([['date', 'person', 'card', 'merchant', 'amount', 'currency', 'amount_sgd', 'category', 'note', 'matched_line', 'file'],
       ...sel.receipts.map(r => { const l = r.line_id ? byId('lines', r.line_id) : null; return [r.date, personName(r.person_id), cardLabel(byId('cards', r.card_id)), r.merchant, r.amount, r.currency, r.amount_sgd, r.category, r.note, l ? `${l.date} ${l.description} ${l.amount}` : '', fileNameFor(r)]; })]));
     for (const r of sel.receipts) if (r.file_key) { try { const b = await store.getFile(r.file_key); if (b) zip.file('receipts/' + fileNameFor(r), b); } catch (e) { console.warn(e); } }
-    for (const s of S.statements.filter(s => onlyPurge ? stIds.has(s.id) : true)) if (s.file_key) { try { const b = await store.getFile(s.file_key); if (b) zip.file('statements/' + safeName(s.label) + '_' + s.statement_date + '.' + s.file_key.split('.').pop(), b); } catch (e) { } }
+    for (const s of S.statements.filter(s => onlyPurge ? stIds.has(s.id) : true)) stmtKeys(s).forEach((k, i, a) => zipPromises.push(store.getFile(k).then(b => { if (b) zip.file('statements/' + safeName(s.label) + '_' + s.statement_date + (a.length > 1 ? '_p' + (i + 1) : '') + '.' + k.split('.').pop(), b); }).catch(() => { })));
+    await Promise.all(zipPromises);
     const blob = await zip.generateAsync({ type: 'blob' });
     download(blob, `family-receipts-${onlyPurge ? 'archive' : 'backup'}-${L.localToday()}.zip`);
     lastArchiveAt = Date.now();
@@ -655,7 +711,7 @@
     for (const r of sel.receipts) if (r.file_key) await store.delFile(r.file_key).catch(() => { });
     await store.delMany('receipts', sel.receipts.map(r => r.id));
     await store.delMany('lines', sel.lines.map(l => l.id));
-    for (const s of sel.statements) { if (s.file_key) await store.delFile(s.file_key).catch(() => { }); await store.del('statements', s.id); }
+    for (const s of sel.statements) { for (const k of stmtKeys(s)) await store.delFile(k).catch(() => { }); await store.del('statements', s.id); }
     const rIds = new Set(sel.receipts.map(r => r.id)), lIds = new Set(sel.lines.map(l => l.id)), sIds = new Set(sel.statements.map(s => s.id));
     S.receipts = S.receipts.filter(r => !rIds.has(r.id)); S.lines = S.lines.filter(l => !lIds.has(l.id)); S.statements = S.statements.filter(s => !sIds.has(s.id));
     render(); toast(`Cleared ${sel.receipts.length} receipts and ${sel.lines.length} lines`);
@@ -712,7 +768,8 @@
   // ---------- public actions
   window.App = {
     go(tab) { S.tab = tab; S.view = null; draft = null; render(); window.scrollTo(0, 0); },
-    back() { draft = null; S.view = null; sheet(''); render(); },
+    back() { draft = null; rQueue = []; rTotal = 0; S.view = null; sheet(''); render(); },
+    skipReceipt() { draft = null; S.view = null; if (!nextInQueue()) render(); },
     closeSheet() { sheet(''); },
     setFilter(k, v) { S.filter[k] = v; render(); },
     pickReceiptFile() { $('#rc-file').click(); },
@@ -720,7 +777,7 @@
     openReceipt(id) { sheet(''); S.view = { type: 'receipt', id }; render(); window.scrollTo(0, 0); },
     toggleSgd() { $('#sgd-wrap').classList.toggle('hidden', $('#f-currency').value === 'SGD'); },
     personChanged(pid) { const c = S.cards.find(c => c.person_id === pid); if (c) $('#f-card').value = c.id; },
-    startImport, onStatementFile, onStatementPaste, editRow, addRow, setDefaultLast4, saveStatement,
+    startImport, onStatementFile, addStatementPhotos, removeStatementPhoto, readStatementPhotos, onStatementPaste, editRow, addRow, setDefaultLast4, saveStatement,
     unlockStatement() { readPdfStatement($('#st-pass').value); },
     openStatement, stmtCard(l4) { S.view.card = l4; render(); },
     pickReceiptFor, doManualMatch, waive: id => setLineStatus(id, 'no_receipt'), unwaive: id => setLineStatus(id, 'open'),

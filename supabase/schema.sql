@@ -146,3 +146,6 @@ create policy files_admin on storage.objects for all to authenticated
 create policy files_own_receipts on storage.objects for all to authenticated
   using (bucket_id = 'files' and (storage.foldername(name))[1] = 'receipts' and (storage.foldername(name))[2] = (select public.my_person_id())::text)
   with check (bucket_id = 'files' and (storage.foldername(name))[1] = 'receipts' and (storage.foldername(name))[2] = (select public.my_person_id())::text);
+
+-- v0.2: statements photographed as several pages
+alter table public.statements add column if not exists page_keys text[];
