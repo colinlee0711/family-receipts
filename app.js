@@ -7,6 +7,7 @@
   const CURRENCIES = ['SGD', ...L.FX.filter(c => c !== 'RMB')];
   const DEFAULT_PEOPLE = ['SueLi', 'Colin', 'Cherelle', 'Cayla'];
   const TESSERACT_URL = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
+  const APP_VERSION = '0.2.4';
   const PREVIEW = !!window.claude || /claude\.ai|claudeusercontent|anthropic/.test(location.hostname);
   if (window.pdfjsLib) pdfjsLib.GlobalWorkerOptions.workerSrc = 'vendor/pdf.worker.min.js';
 
@@ -20,7 +21,7 @@
   const monthKey = d => (d || '').slice(0, 7);
   const monthLabel = k => k ? new Date(k + '-01T00:00:00').toLocaleDateString('en-SG', { month: 'long', year: 'numeric' }) : '';
   const ls = { get(k, d) { try { const v = localStorage.getItem('fr.' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } }, set(k, v) { try { localStorage.setItem('fr.' + k, JSON.stringify(v)); } catch (e) { } } };
-  function toast(msg, ms = 2600) { const t = document.createElement('div'); t.className = 'toast'; t.textContent = msg; document.body.appendChild(t); setTimeout(() => { t.style.opacity = 0; setTimeout(() => t.remove(), 400); }, ms); }
+  function toast(msg, ms = 2000) { const t = document.createElement('div'); t.className = 'toast'; t.textContent = msg; document.body.appendChild(t); setTimeout(() => { t.style.opacity = 0; setTimeout(() => t.remove(), 400); }, ms); }
   function loadScript(src) { return new Promise((res, rej) => { if ([...document.scripts].some(s => s.src === src)) return res(); const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => rej(new Error('Could not load ' + src)); document.head.appendChild(s); }); }
   function download(blob, name) { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000); }
   const safeName = s => String(s || '').replace(/[^\w.-]+/g, '_').slice(0, 40);
@@ -90,7 +91,7 @@
   function renderTabs() {
     const tabs = [['receipts', 'Receipts'], ...(isAdmin() ? [['reconcile', 'Statements']] : []), ['summary', 'Summary'], ['settings', 'Settings']];
     $('#tabs').innerHTML = S.me ? tabs.map(([k, n]) => `<button class="${S.tab === k ? 'on' : ''}" onclick="App.go('${k}')">${ICONS[k]}<span>${n}</span></button>`).join('') : '';
-    $('#who').textContent = S.me ? `${S.me.name}${isAdmin() ? ' · admin' : ''}${store.mode === 'local' ? ' · this phone' : ''}` : '';
+    $('#who').textContent = (S.me ? `${S.me.name}${isAdmin() ? ' · admin' : ''}${store.mode === 'local' ? ' · this phone' : ''} · ` : '') + 'v' + APP_VERSION;
   }
   function setTitle(t) { $('#title').textContent = t; }
   function render() {
@@ -351,13 +352,14 @@
     // First tap: the same button turns into the confirm button and the warning appears just above it (never covering it).
     if (pendingConfirm[key] && Date.now() - pendingConfirm[key] < 15000) { delete pendingConfirm[key]; return true; }
     pendingConfirm[key] = Date.now();
+    document.querySelectorAll('.toast').forEach(t => t.remove());
     const btn = document.activeElement && document.activeElement.tagName === 'BUTTON' ? document.activeElement : null;
     if (btn) {
       const old = btn.innerHTML, note = document.createElement('div');
       note.className = 'notice bad'; note.style.marginTop = '8px'; note.textContent = msg;
       btn.parentNode.insertBefore(note, btn); note.scrollIntoView({ block: 'center', behavior: 'smooth' });
-      btn.innerHTML = 'Yes, confirm'; btn.classList.add('primary'); btn.style.background = 'var(--bad)'; btn.style.borderColor = 'var(--bad)';
-      setTimeout(() => { if (pendingConfirm[key]) { delete pendingConfirm[key]; note.remove(); btn.innerHTML = old; btn.classList.remove('primary'); btn.style.background = ''; btn.style.borderColor = ''; } }, 15000);
+      btn.innerHTML = 'Yes, confirm'; btn.classList.add('primary'); btn.style.background = 'var(--bad)'; btn.style.borderColor = 'var(--bad)'; btn.style.color = '#fff';
+      setTimeout(() => { if (pendingConfirm[key]) { delete pendingConfirm[key]; note.remove(); btn.innerHTML = old; btn.classList.remove('primary'); btn.style.background = ''; btn.style.borderColor = ''; btn.style.color = ''; } }, 15000);
     } else toast(msg + ' Tap again to confirm.', 5000);
     return false;
   }
@@ -661,7 +663,7 @@
             <p></p><button class="link" onclick="App.switchUser()">Switch person on this phone</button>`}
       </div>
       ${cloud && isAdmin() && ls.get('hasLocalData', false) ? `<div class="card"><h3>Copy this phone's data to the cloud</h3><p class="muted small">Uploads receipts and statements saved on this phone before the cloud was connected.</p><button onclick="App.migrateLocal()">Copy now</button></div>` : ''}
-      <p class="muted small" style="margin-top:20px">Family Receipts v0.1 · ${cloud ? 'cloud' : 'this phone'} mode</p>`;
+      <p class="muted small" style="margin-top:20px">Family Receipts v${APP_VERSION} · ${cloud ? 'cloud' : 'this phone'} mode</p>`;
   }
   function editPerson(id) {
     const p = id ? byId('people', id) : { id: '', name: '', role: 'member', email: '' };
@@ -810,6 +812,22 @@
   };
   window.$ = $;
 
+  // ---------- self-update: if a newer version is published, clear the cached copy and reload once.
+  async function checkForUpdate() {
+    try {
+      const r = await fetch('version.json?t=' + Date.now(), { cache: 'no-store' }); if (!r.ok) return;
+      const { v } = await r.json();
+      if (!v || v === APP_VERSION) return;
+      let tried = null; try { tried = sessionStorage.getItem('fr.updTo'); } catch (e) { }
+      if (tried === v) return; // already tried once this session; avoid a reload loop
+      try { sessionStorage.setItem('fr.updTo', v); } catch (e) { }
+      if (draft || (S.view && S.view.type === 'import')) { toast('A new version is ready. It loads next time you open the app.', 4000); return; }
+      if (window.caches) for (const k of await caches.keys()) await caches.delete(k);
+      const reg = navigator.serviceWorker && await navigator.serviceWorker.getRegistration(); if (reg) await reg.update().catch(() => { });
+      location.reload();
+    } catch (e) { }
+  }
+
   // ---------- boot
   (async function boot() {
     const cfg = (window.FAM_CONFIG && window.FAM_CONFIG.supabaseUrl) ? { url: window.FAM_CONFIG.supabaseUrl, key: window.FAM_CONFIG.supabaseKey } : ls.get('cloud', null);
@@ -824,5 +842,6 @@
     } catch (e) { console.error(e); $('#main').innerHTML = `<div class="notice bad">Could not start: ${esc(e.message)}</div>`; return; }
     render();
     if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => { });
+    checkForUpdate(); document.addEventListener('visibilitychange', () => { if (!document.hidden) checkForUpdate(); });
   })();
 })();
