@@ -124,7 +124,7 @@
     return `<div class="card"><h3>Who is using this phone?</h3><div class="list">${S.people.map(p => `<div class="item tap" onclick="App.pickMe('${p.id}')"><div class="grow">${esc(p.name)}</div>${p.role === 'admin' ? '<span class="pill acc">admin</span>' : ''}</div>`).join('')}</div></div>`;
   }
   function viewSignIn() {
-    return `<div class="card"><h3>Family Receipts</h3><p class="muted small">Sign in with the email the admin added for you.</p>
+    return `<div class="card"><h3>Family Receipts</h3><p class="muted small"><b>Very first person (the admin):</b> tap “First time? Create my password” and use any email you own.<br><b>Everyone else:</b> use the exact email the admin typed for you in Settings › People. First time, tap “First time? Create my password”; after that, “Sign in”.</p>
       <label>Email</label><input id="si-email" type="email" autocomplete="username" inputmode="email">
       <label>Password</label><input id="si-pass" type="password" autocomplete="current-password">
       <p></p><button class="primary block" onclick="App.signIn()">Sign in</button>
@@ -670,7 +670,7 @@
     const fn = isUp ? store.sb.auth.signUp({ email, password }) : store.sb.auth.signInWithPassword({ email, password });
     const { data, error } = await fn;
     if (error) { $('#si-msg').textContent = error.message; return; }
-    if (isUp && !data.session) { $('#si-msg').textContent = 'Check your email to confirm, then come back and sign in.'; return; }
+    if (isUp && !data.session) { $('#si-msg').textContent = 'Done. Open the confirmation email from Supabase and tap its link, then come back to this app and tap “Sign in” with the same email and password.'; return; }
     S.session = data.session; await loadAll(); render();
   }
   async function claimAdmin() {
